@@ -1,10 +1,15 @@
 import type { HealthcheckOverrides } from "./index.js";
 
 const MAX_DURATION_NANOSECONDS = 9223372036854775807n;
+// BuildKit parses retries as a signed 32-bit integer.
+const MAX_RETRIES = 2147483647;
 const DURATION_UNITS: Record<string, bigint> = {
   ns: 1n,
   us: 1000n,
-  "µs": 1000n,
+  // Go's time.ParseDuration accepts both the micro sign and Greek small mu.
+  // https://github.com/golang/go/blob/2361e8b98fe2a9b661d5bb79e2732f125ffd02af/src/time/format.go#L1661-L1662
+  "\u00B5s": 1000n,
+  "\u03BCs": 1000n,
   ms: 1000000n,
   s: 1000000000n,
   m: 60000000000n,
@@ -12,19 +17,17 @@ const DURATION_UNITS: Record<string, bigint> = {
 };
 
 export function isDockerDuration(value: string): boolean {
-  return parseDockerDuration(value) !== null;
+  const duration = parseDockerDuration(value);
+  return duration === 0n || (duration !== null && duration >= DURATION_UNITS.ms);
 }
 
-function parseDockerDuration(
-  value: string
-): { totalNumerator: bigint; totalDenominator: bigint } | null {
+function parseDockerDuration(value: string): bigint | null {
   if (typeof value !== "string") return null;
 
   if (value.startsWith("+")) value = value.slice(1);
 
-  const durationPart = /(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|ms|s|m|h)/g;
-  let totalNumerator = 0n;
-  let totalDenominator = 1n;
+  const durationPart = /(\d+(?:\.\d*)?|\.\d+)(ns|[u\u00B5\u03BC]s|ms|s|m|h)/g;
+  let nanoseconds = 0n;
   let position = 0;
   let match: RegExpExecArray | null;
 
@@ -36,26 +39,22 @@ function parseDockerDuration(
     const denominator = 10n ** BigInt(fraction.length);
     const numerator = BigInt(`${whole || "0"}${fraction}`) * DURATION_UNITS[unit];
 
-    totalNumerator =
-      totalNumerator * denominator + numerator * totalDenominator;
-    totalDenominator *= denominator;
+    // Docker's duration parser drops fractional nanoseconds per component.
+    nanoseconds += numerator / denominator;
+    if (nanoseconds > MAX_DURATION_NANOSECONDS) return null;
     position = durationPart.lastIndex;
   }
 
-  if (
-    position !== value.length ||
-    position === 0 ||
-    totalNumerator > MAX_DURATION_NANOSECONDS * totalDenominator
-  ) {
-    return null;
-  }
-
-  return { totalNumerator, totalDenominator };
+  return position > 0 && position === value.length ? nanoseconds : null;
 }
 
 export function isPositiveDockerDuration(value: string): boolean {
   const duration = parseDockerDuration(value);
-  return duration !== null && duration.totalNumerator >= duration.totalDenominator;
+  return duration !== null && duration >= DURATION_UNITS.ms;
+}
+
+export function isValidRetryCount(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 1 && value <= MAX_RETRIES;
 }
 
 export function validateHealthcheckOverrides(
@@ -76,21 +75,14 @@ export function validateHealthcheckOverrides(
   ];
 
   for (const [name, value] of durations) {
-    const mustBePositive = name === "interval" || name === "timeout";
-    if (
-      value !== undefined &&
-      (!isDockerDuration(value) ||
-        (mustBePositive && !isPositiveDockerDuration(value)))
-    ) {
+    const valid = name === "start-period" ? isDockerDuration : isPositiveDockerDuration;
+    if (value !== undefined && !valid(value)) {
       throw new Error(`${name} must be a valid Docker duration`);
     }
   }
 
-  if (
-    overrides.retries !== undefined &&
-    (!Number.isSafeInteger(overrides.retries) || overrides.retries < 1)
-  ) {
-    throw new Error("retries must be a positive integer");
+  if (overrides.retries !== undefined && !isValidRetryCount(overrides.retries)) {
+    throw new Error("retries must be a positive integer no greater than 2147483647");
   }
 
   if (overrides.useNone !== undefined && typeof overrides.useNone !== "boolean") {
