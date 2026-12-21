@@ -13,6 +13,7 @@ import type { HealthcheckOverrides } from "./index.js";
 import {
   isDockerDuration,
   isPositiveDockerDuration,
+  isValidRetryCount,
 } from "./validation.js";
 
 const USE_COLOR = process.stdout.isTTY === true || process.stderr.isTTY === true;
@@ -171,9 +172,9 @@ function parseArgs(argv: string[]): ParsedArgs {
         process.exit(1);
       }
       const parsed = Number(next);
-      if (!/^\d+$/.test(next) || !Number.isSafeInteger(parsed) || parsed < 1) {
+      if (!/^\d+$/.test(next) || !isValidRetryCount(parsed)) {
         console.error(
-          `${color("error", RED, BOLD)}: --retries must be a positive integer`
+          `${color("error", RED, BOLD)}: --retries must be a positive integer no greater than 2147483647`
         );
         process.exit(1);
       }
